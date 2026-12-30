@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Covai Labs | Signing recovery</title>
+<style>
+@page{size:A4;margin:18mm}body{font:11pt/1.45 sans-serif;color:#173635;max-width:174mm;margin:auto}
+h1{font-size:25pt;letter-spacing:-1px;margin:6mm 0 1mm}h2{font-size:14pt;margin-top:9mm}
+section{border-top:2px solid;padding:4mm 0;font-weight:bold;letter-spacing:2px}
+div{border-bottom:1px solid #748b89;height:13mm;margin:3mm 0;font-size:10pt}
+small{float:right}footer{margin-top:9mm;border-top:2px solid;padding-top:4mm}
+</style>
+<section><small>PRIVATE &nbsp; / &nbsp; HANDWRITE ONLY</small>COVAI LABS</section>
+<h1>Signing key recovery</h1>
+Print blank. Fill in by hand and seal. Keep apart from devices holding the archive.
+Do not photograph or upload. Use a fresh sheet for each backup.
+<h2>01 &nbsp; Locate the encrypted copy</h2>
+<div>Backup date and .7z filename</div>
+<div>Storage locations and Drive account</div>
+<div>Archive SHA-256 · 64 hexadecimal characters</div>
+<h2>02 &nbsp; Unlock on a trusted offline computer</h2>
+<div>7-Zip archive password</div>
+<div>Application and alias / keystore password</div>
+<div>Certificate SHA-256</div>
+<div>Optional OpenPGP fingerprint / location of separate recovery instructions</div>
+<h2>03 &nbsp; Confirm recovery</h2>
+Compare the archive hash with this sheet before opening. Run <code>covai-keys restore FILE SHA256</code>
+on a clean account. Confirm the certificate fingerprint with <code>keytool -list</code> before signing.
+<div>Last successful restore test and location of second sealed copy</div>
+<footer>Keep your Bitwarden master password and two-step recovery code on a separate emergency record. Never add them to this archive.</footer>
+</html>

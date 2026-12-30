@@ -1,0 +1,7 @@
+[Unit]
+Description=Check local Covai backup files against saved receipts
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/covai-keys
+ExecStart=/bin/sh -ec 'sha256sum --check covai-*.7z.sha256'

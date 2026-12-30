@@ -1,0 +1,192 @@
+#!/usr/bin/python3 -I
+"""Local release keys. No secrets in arguments or configuration."""
+import argparse
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import uuid
+import warnings
+from datetime import datetime, timezone
+
+os.umask(0o077)
+warnings.simplefilter("error", getpass.GetPassWarning)
+root = Path.home() / ".local/share/covai-keys"
+keys = root / "keys"
+backups = root / "backups"
+app_pattern = r"[a-z][a-z0-9-]{0,49}"
+file_pattern = app_pattern + r"\.(p12|asc|rev)"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def password(label, item=None):
+    if item:
+        require(os.environ.get("BW_SESSION"), "Unlock bw first")
+        value = run("bw", "get", "password", item, stdout=subprocess.PIPE).stdout.decode().rstrip("\n")
+    else:
+        value = getpass.getpass(label + ": ")
+    require(24 <= len(value) <= 120 and all(33 <= ord(c) <= 126 for c in value),
+            "Use 24–120 printable ASCII characters without spaces")
+    return value.encode() + b"\n"
+
+
+def inventory():
+    result = {}
+    for f in keys.iterdir():
+        require(re.fullmatch(file_pattern, f.name) and not f.is_symlink() and f.is_file()
+                and f.stat().st_size, "Unexpected or empty key file")
+        result[f.name] = digest(f.read_bytes())
+    require(result, "No keys to back up")
+    return result
+
+
+def read_member(path, name, secret):
+    return run("7z", "x", "-so", path.absolute(), name, input=secret,
+               stdout=subprocess.PIPE).stdout
+
+
+def unpack(path, secret, dest):
+    records = json.loads(read_member(path, "inventory.json", secret))
+    require(isinstance(records, dict) and records, "Empty or invalid inventory")
+    for name, expected in records.items():
+        require(re.fullmatch(file_pattern, name), "Invalid filename")
+        data = read_member(path, name, secret)
+        require(data and digest(data) == expected, "Member checksum mismatch")
+        with (dest / name).open("xb") as out:
+            out.write(data)
+    return records
+
+
+def backup(secret):
+    records = inventory()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = backups / f"covai-{stamp}-{uuid.uuid4().hex[:8]}.7z"
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp)
+        index = stage / "inventory.json"
+        index.write_text(json.dumps(records))
+        archive = stage / target.name
+        run("7z", "a", "-p", "-mhe=on", archive, index, *records,
+            cwd=keys, input=secret * 2, stdout=subprocess.DEVNULL)
+        require(unpack(archive, secret, stage) == records, "Restore test failed")
+        os.link(archive, target)
+        with (root / (target.name + ".sha256")).open("x") as receipt:
+            receipt.write(digest(target.read_bytes()) + "  backups/" + target.name + "\n")
+    print(target, "\nSHA-256", digest(target.read_bytes()))
+    return target
+
+
+def check(path, expected):
+    require(re.fullmatch("[0-9a-f]{64}", expected) and
+            digest(path.read_bytes()) == expected, "Archive checksum mismatch")
+
+
+def copy(path, expected, destination):
+    check(path, expected)
+    require(re.fullmatch(r"covai-[0-9TZ]+-[a-f0-9]{8}\.7z", path.name), "Invalid archive name")
+    if destination == "gdrive:":
+        remote = "gdrive:Covai-Labs/signing-backups/" + path.name
+        run("rclone", "copyto", "--immutable", path.absolute(), remote)
+        data = run("rclone", "cat", remote, stdout=subprocess.PIPE).stdout
+        require(digest(data) == expected, "Drive verification failed")
+    else:
+        folder = Path(destination)
+        require(folder.is_dir(), "Mount the destination first")
+        target = folder / path.name
+        with target.open("xb") as out:
+            out.write(path.read_bytes())
+            out.flush()
+            os.fsync(out.fileno())
+        check(target, expected)
+    print("Verified copy", destination)
+
+
+def create(app, secret):
+    require(re.fullmatch(app_pattern, app), "Invalid app alias")
+    target = keys / (app + ".p12")
+    require(not target.exists(), "Key already exists")
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        temp = Path(tmp) / target.name
+        run("keytool", "-genkeypair", "-alias", app, "-storetype", "PKCS12",
+            "-keystore", temp, "-keyalg", "RSA", "-keysize", "4096",
+            "-validity", "36525", "-dname", f"CN={app}, O=Covai Labs, C=IN",
+            input=secret * 2)
+        cert = run("keytool", "-exportcert", "-alias", app, "-keystore", temp,
+                   input=secret, stdout=subprocess.PIPE).stdout
+        os.link(temp, target)
+        print("Certificate SHA-256", digest(cert))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bw", help="Bitwarden item UUID for this command")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("create").add_argument("app")
+    commands.add_parser("backup")
+    commands.add_parser("status")
+    for command in ("verify", "restore", "copy", "check"):
+        p = commands.add_parser(command)
+        p.add_argument("archive", type=Path)
+        p.add_argument("sha256")
+        if command == "copy":
+            p.add_argument("destination")
+    args = parser.parse_args()
+    for folder in (root, keys, backups):
+        folder.mkdir(parents=True, exist_ok=True)
+        require(not folder.is_symlink() and folder.stat().st_uid == os.getuid()
+                and not folder.stat().st_mode & 0o077, "Unsafe directory permissions")
+    if args.command == "create":
+        secret = password("App keystore password", args.bw)
+        if not args.bw:
+            require(secret == password("Repeat app password"), "Passwords differ")
+        create(args.app, secret)
+    elif args.command == "backup":
+        secret = password("Archive password", args.bw)
+        if not args.bw:
+            require(secret == password("Repeat archive password"), "Passwords differ")
+        backup(secret)
+    elif args.command == "status":
+        print("Keys", sorted(p.name for p in keys.iterdir()))
+        for f in sorted(backups.glob("*.7z")):
+            print(f, digest(f.read_bytes()))
+    elif args.command == "copy":
+        copy(args.archive, args.sha256, args.destination)
+    else:
+        # Use a private snapshot so removable media cannot change after checking.
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            snapshot = Path(tmp) / "snapshot.7z"
+            shutil.copyfile(args.archive, snapshot)
+            check(snapshot, args.sha256)
+            if args.command != "check":
+                out = Path(tmp) / "keys"
+                out.mkdir()
+                records = unpack(snapshot, password("Archive password", args.bw), out)
+                if args.command == "restore":
+                    require(not any(keys.iterdir()), "Refusing to replace existing keys")
+                    out.rename(keys)
+                print(sorted(records))
+        print(args.command, "OK")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError, EOFError, getpass.GetPassWarning) as error:
+        raise SystemExit(str(error))

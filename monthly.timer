@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly Covai backup integrity check
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+Unit=covai-keys.service
+
+[Install]
+WantedBy=timers.target
